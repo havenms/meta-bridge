@@ -345,13 +345,19 @@ type BrowserConfig struct {
 	AttestationKey   *ecdsa.PrivateKey
 }
 
+type browserScreen struct {
+	page  *BloksBundle
+	state BrowserState
+	tag   string
+}
+
 type Browser struct {
 	State         BrowserState
 	PreviousState BrowserState
 
-	CurrentPage       *BloksBundle
-	PreviousPage      *BloksBundle
-	PreviousPageState BrowserState
+	CurrentPage      *BloksBundle
+	currentScreenTag string
+	screenStack      []browserScreen
 
 	Config  *BrowserConfig
 	Bridge  *InterpBridge
@@ -376,6 +382,46 @@ type Browser struct {
 	LastError           l10n.Message
 	PageTransitionCount uint64
 	ActionRPCCount      uint64
+}
+
+func (b *Browser) previousScreen() browserScreen {
+	if len(b.screenStack) == 0 {
+		return browserScreen{}
+	}
+	return b.screenStack[len(b.screenStack)-1]
+}
+
+func (b *Browser) setScreen(page *BloksBundle, state BrowserState, tag string) {
+	b.CurrentPage = page
+	b.State = state
+	b.currentScreenTag = tag
+	b.PageTransitionCount++
+	b.AuthCodeEntryChosen = false
+	b.AFADInterval = 0
+	b.AFADCallback = nil
+}
+
+func (b *Browser) pushScreen(page *BloksBundle, state BrowserState, tag string) {
+	if b.CurrentPage != nil && b.State != StateInitialMessenger && b.State != StateInitialInstagram && b.State != StateUnknown {
+		b.screenStack = append(b.screenStack, browserScreen{
+			page:  b.CurrentPage,
+			state: b.State,
+			tag:   b.currentScreenTag,
+		})
+	}
+	b.setScreen(page, state, tag)
+}
+
+func (b *Browser) popScreen(stateOverride BrowserState) {
+	if len(b.screenStack) == 0 {
+		return
+	}
+	prev := b.screenStack[len(b.screenStack)-1]
+	b.screenStack = b.screenStack[:len(b.screenStack)-1]
+	if stateOverride != StateUnknown {
+		prev.state = stateOverride
+	}
+	b.setScreen(prev.page, prev.state, prev.tag)
 }
 
 func (b *Browser) passwordResetRequiredError() error {
@@ -867,7 +913,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			}
 			return action, nil
 		},
-		DisplayNewScreen: func(ctx context.Context, name string, page *BloksBundle) error {
+		DisplayNewScreen: func(ctx context.Context, name, tag string, page *BloksBundle) error {
 			log := zerolog.Ctx(ctx)
 			log.Debug().Str("state", string(b.State)).Str("screen", name).Msg("Displaying new screen from Bloks")
 			newState := StateUnknown
@@ -922,6 +968,15 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			case "com.bloks.www.caa.ar.auth_method":
 				newState = b.profile.authMethodState
 			case "com.bloks.www.ap.two_step_verification.google_oauth":
+				if b.State == StateChooseMFAPage {
+					if !b.MFACanGoBack {
+						return b.profile.errors.MandatoryOAuth
+					}
+					return nil
+				}
+				if !hasTryAnotherWay(page) {
+					return b.profile.errors.MandatoryOAuth
+				}
 				newState = StateMFALandingPage
 			case "com.bloks.www.two_factor_login.enter_totp_code",
 				"com.bloks.www.two_step_verification.enter_totp_code",
@@ -971,12 +1026,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				return err
 			}
 
-			b.PreviousPage = b.CurrentPage
-			b.PreviousPageState = b.State
-			b.CurrentPage = page
-			b.State = newState
-			b.PageTransitionCount += 1
-			b.AuthCodeEntryChosen = false
+			b.pushScreen(page, newState, tag)
 			return nil
 		},
 		HandleLoginResponse: func(ctx context.Context, data string) error {
@@ -1055,15 +1105,43 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 			return nil
 		},
 		PopScreen: func(ctx context.Context, style string) error {
-			if b.PreviousPage == nil || b.PreviousPageState == StateUnknown {
+			prev := b.previousScreen()
+			if prev.page == nil || prev.state == StateUnknown {
 				return fmt.Errorf("can't pop screen without page history")
 			}
 			zerolog.Ctx(ctx).Debug().
 				Str("state", string(b.State)).
 				Str("style", style).
+				Str("new_state", string(prev.state)).
 				Msg("Popping native Bloks screen")
-			b.CurrentPage, b.PreviousPage = b.PreviousPage, b.CurrentPage
-			b.State, b.PreviousPageState = b.PreviousPageState, b.State
+			b.popScreen(StateUnknown)
+			return nil
+		},
+		UnwindToScreen: func(ctx context.Context, tag string) error {
+			if tag == "" {
+				return fmt.Errorf("can't unwind to screen with empty tag")
+			}
+			if b.currentScreenTag == tag {
+				return nil
+			}
+			idx := -1
+			for i := len(b.screenStack) - 1; i >= 0; i-- {
+				if b.screenStack[i].tag == tag {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				return fmt.Errorf("can't unwind to screen %q that isn't in page history", tag)
+			}
+			target := b.screenStack[idx]
+			zerolog.Ctx(ctx).Debug().
+				Str("state", string(b.State)).
+				Str("tag", tag).
+				Str("new_state", string(target.state)).
+				Msg("Unwinding to native Bloks screen")
+			b.screenStack = b.screenStack[:idx]
+			b.setScreen(target.page, target.state, target.tag)
 			return nil
 		},
 		HandleVariableChange: func(ctx context.Context, name string, value *BloksScriptLiteral) error {
@@ -1368,7 +1446,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		if err != nil {
 			return nil, fmt.Errorf("rpc %s: %w", rpc, err)
 		}
-		if err = b.Bridge.DisplayNewScreen(ctx, rpc, page); err != nil {
+		if err = b.Bridge.DisplayNewScreen(ctx, rpc, "", page); err != nil {
 			return nil, fmt.Errorf("displaying initial Instagram login screen: %w", err)
 		}
 
@@ -1579,7 +1657,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 
 	case StatePasswordFormPage:
 		password := userInput["password"]
-		if password == "" && b.PreviousPageState == StateSuggestedAccountPage {
+		if password == "" && b.previousScreen().state == StateSuggestedAccountPage {
 			password = b.SubmittedPassword
 		}
 		b.SubmittedPassword = ""
@@ -1989,7 +2067,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		if len(foundMethods) == 0 {
 			if numIgnored > 0 {
 				return nil, b.profile.errors.NoSupportedMFA
-			} else if b.PreviousPageState == StatePasskeyPage {
+			} else if b.previousScreen().state == StatePasskeyPage {
 				return nil, b.profile.errors.MandatoryPasskey
 			}
 			return nil, fmt.Errorf("couldn't find any mfa types at all")
@@ -1997,8 +2075,8 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 
 		var landingMethod string
 		landingState := StateUnknown
-		if b.PreviousPageState == StateMFALandingPage {
-			landingState = b.profile.twoStepEntrypointState(b.PreviousPage)
+		if prev := b.previousScreen(); prev.state == StateMFALandingPage {
+			landingState = b.profile.twoStepEntrypointState(prev.page)
 			if i := slices.IndexFunc(methodNames, func(name string) bool { return mfaMethodPageState(name) == landingState }); i >= 0 {
 				landingMethod = methodNames[i]
 			}
@@ -2035,8 +2113,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		delete(userInput, "mfatype")
 		if chosenMethod == landingMethod {
 			log.Debug().Str("state", string(landingState)).Msg("Returning to the code page Meta opened first")
-			b.CurrentPage = b.PreviousPage
-			b.State = landingState
+			b.popScreen(landingState)
 			b.MFACanGoBack = len(foundMethods) > 1
 			break
 		}
@@ -2343,10 +2420,9 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				//
 				// Warning: I haven't tested the "return to previous screen" logic.
 				log.Debug().Err(err).Msg("Got error from no-op captcha on_mount script")
-				if isInvalidCredentialsError(err) && b.PreviousState == StateEmailPasswordPage {
+				if isInvalidCredentialsError(err) && b.PreviousState == StateEmailPasswordPage && b.previousScreen().state == StateEmailPasswordPage {
 					log.Debug().Str("cur_state", string(b.State)).Str("prev_state", string(b.PreviousState)).Msg("Returning to previous Bloks screen")
-					b.State = StateEmailPasswordPage
-					b.CurrentPage = b.PreviousPage
+					b.popScreen(StateEmailPasswordPage)
 					b.LastError = msgErrInvalidCredentials.Message()
 				} else {
 					return nil, fmt.Errorf("no-op captcha on_mount script: %w", err)
@@ -3047,9 +3123,9 @@ func (b *Browser) globalConsistencyString(key string) string {
 			}
 		}
 	}
-	for _, page := range []*BloksBundle{b.CurrentPage, b.PreviousPage} {
+	findInPage := func(page *BloksBundle) string {
 		if page == nil {
-			continue
+			return ""
 		}
 		for _, item := range page.Layout.Payload.Variables {
 			if item.Info.Name != key {
@@ -3062,6 +3138,15 @@ func (b *Browser) globalConsistencyString(key string) string {
 					}
 				}
 			}
+		}
+		return ""
+	}
+	if val := findInPage(b.CurrentPage); val != "" {
+		return val
+	}
+	for i := len(b.screenStack) - 1; i >= 0; i-- {
+		if val := findInPage(b.screenStack[i].page); val != "" {
+			return val
 		}
 	}
 	return ""
