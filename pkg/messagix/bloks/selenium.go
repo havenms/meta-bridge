@@ -403,13 +403,33 @@ func (b *Browser) setScreen(page *BloksBundle, state BrowserState, tag string) {
 
 func (b *Browser) pushScreen(page *BloksBundle, state BrowserState, tag string) {
 	if b.CurrentPage != nil && b.State != StateInitialMessenger && b.State != StateInitialInstagram && b.State != StateUnknown {
+		savedState := b.State
+		if savedState == StateAFADPageWaiting {
+			savedState = StateAFADPage
+		}
 		b.screenStack = append(b.screenStack, browserScreen{
 			page:  b.CurrentPage,
-			state: b.State,
+			state: savedState,
 			tag:   b.currentScreenTag,
 		})
 	}
 	b.setScreen(page, state, tag)
+}
+
+func (b *Browser) restoreScreen(target browserScreen) {
+	if curInterp := b.CurrentPage.GetInterpreter(); curInterp != nil {
+		if targetInterp := target.page.GetInterpreter(); targetInterp != nil && targetInterp != curInterp {
+			if targetInterp.GlobalVars == nil && len(curInterp.GlobalVars) > 0 {
+				targetInterp.GlobalVars = map[BloksVariableID]*BloksScriptLiteral{}
+			}
+			maps.Copy(targetInterp.GlobalVars, curInterp.GlobalVars)
+			if targetInterp.SessionStore == nil && len(curInterp.SessionStore) > 0 {
+				targetInterp.SessionStore = map[string]*BloksScriptLiteral{}
+			}
+			maps.Copy(targetInterp.SessionStore, curInterp.SessionStore)
+		}
+	}
+	b.setScreen(target.page, target.state, target.tag)
 }
 
 func (b *Browser) popScreen(stateOverride BrowserState) {
@@ -421,7 +441,7 @@ func (b *Browser) popScreen(stateOverride BrowserState) {
 	if stateOverride != StateUnknown {
 		prev.state = stateOverride
 	}
-	b.setScreen(prev.page, prev.state, prev.tag)
+	b.restoreScreen(prev)
 }
 
 func (b *Browser) passwordResetRequiredError() error {
@@ -972,6 +992,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 					if !b.MFACanGoBack {
 						return b.profile.errors.MandatoryOAuth
 					}
+					b.LastError = msgErrMFAMethodRejected.Render(l10n.Params{"service": b.profile.serviceName})
 					return nil
 				}
 				if !hasTryAnotherWay(page) {
@@ -1141,7 +1162,7 @@ func NewBrowser(cfg *BrowserConfig) (*Browser, error) {
 				Str("new_state", string(target.state)).
 				Msg("Unwinding to native Bloks screen")
 			b.screenStack = b.screenStack[:idx]
-			b.setScreen(target.page, target.state, target.tag)
+			b.restoreScreen(target)
 			return nil
 		},
 		HandleVariableChange: func(ctx context.Context, name string, value *BloksScriptLiteral) error {
@@ -2111,6 +2132,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			return nil, b.profile.invalidMFAMethodError(chosenMethod)
 		}
 		delete(userInput, "mfatype")
+		b.LastError = l10n.Message{}
 		if chosenMethod == landingMethod {
 			log.Debug().Str("state", string(landingState)).Msg("Returning to the code page Meta opened first")
 			b.popScreen(landingState)
@@ -2118,14 +2140,14 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			break
 		}
 
+		b.MFACanGoBack = len(foundMethods) > 1
 		err := foundMethods[chosenMethod].
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
 		if err != nil {
 			return nil, b.profile.mfaMethodTapError(chosenMethod, err)
 		}
-		b.MFACanGoBack = len(foundMethods) > 1
-		if !b.profile.shouldContinueAfterMFAMethod(b.State) {
+		if !b.LastError.IsZero() || !b.profile.shouldContinueAfterMFAMethod(b.State) {
 			break
 		}
 
