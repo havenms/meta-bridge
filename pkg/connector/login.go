@@ -356,6 +356,7 @@ func (m *MetaCookieLogin) SubmitCookies(ctx context.Context, strCookies map[stri
 
 func (m *MessengerHistoryLogin) submitWebCookies(ctx context.Context, conn *MetaConnector, user *bridgev2.User, plat types.Platform, strCookies map[string]string) (*bridgev2.LoginStep, error) {
 	linkLogin := commsync.TakeLinkLogin(strCookies)
+	askHistory := commsync.TakeAskHistory(strCookies)
 	c := &cookies.Cookies{Platform: plat}
 	strCookiesCopy := map[cookies.MetaCookieName]string{}
 	for key, val := range strCookies {
@@ -377,6 +378,15 @@ func (m *MessengerHistoryLogin) submitWebCookies(ctx context.Context, conn *Meta
 	step, err := loginWithCookies(ctx, log, client, user, conn, c, nil)
 	if err != nil {
 		return nil, err
+	}
+	if askHistory {
+		// CommSync: the person adds the PIN later, so an earlier skip
+		// does not end the history steps (startHistory).
+		if mc, ok := step.CompleteParams.UserLogin.Client.(*MetaClient); ok {
+			mc.backfillLock.Lock()
+			mc.LoginMeta.HistorySkipped = false
+			mc.backfillLock.Unlock()
+		}
 	}
 	return m.startHistory(ctx, step)
 }

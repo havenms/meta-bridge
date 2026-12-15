@@ -109,6 +109,19 @@ func TestTakeLinkLogin(t *testing.T) {
 	}
 }
 
+func TestTakeAskHistory(t *testing.T) {
+	fields := map[string]string{"c_user": "1", AskHistoryField: "1"}
+	if !TakeAskHistory(fields) {
+		t.Fatal("the ask was lost")
+	}
+	if _, ok := fields[AskHistoryField]; ok || len(fields) != 1 {
+		t.Fatalf("the ask stayed in the cookies: %v", fields)
+	}
+	if TakeAskHistory(map[string]string{AskHistoryField: "yes"}) || TakeAskHistory(map[string]string{}) {
+		t.Fatal("only \"1\" asks")
+	}
+}
+
 func linkErr(code string) error {
 	_, err := linktransport.New("", "").RoundTrip(httptest.NewRequest(http.MethodGet, "https://www.facebook.com/", nil))
 	if code == linktransport.CodeNoGateway {

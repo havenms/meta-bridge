@@ -37,6 +37,11 @@ import (
 // LinkLoginField is the sign-in field that carries the link credential.
 const LinkLoginField = "commsync_link_login"
 
+// AskHistoryField asks a sign-in to offer the Messenger PIN step again,
+// also when the person skipped it before. CommSync sends it ("1") when
+// the person adds the PIN later from the line's settings.
+const AskHistoryField = "commsync_ask_history"
+
 // LinkErrorExtraField names the gateway code in the extra data of
 // ErrLinkUnavailable.
 const LinkErrorExtraField = "com.commsync.link_error"
@@ -68,6 +73,14 @@ func TakeLinkLogin(fields map[string]string) string {
 	linkLogin := fields[LinkLoginField]
 	delete(fields, LinkLoginField)
 	return linkLogin
+}
+
+// TakeAskHistory removes AskHistoryField from the answer of a cookie step
+// and reports whether it asked for the PIN step.
+func TakeAskHistory(fields map[string]string) bool {
+	ask := fields[AskHistoryField] == "1"
+	delete(fields, AskHistoryField)
+	return ask
 }
 
 // AsLinkError is the link error in the chain of err, if there is one.

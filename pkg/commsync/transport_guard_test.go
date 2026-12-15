@@ -68,7 +68,7 @@ var knownSites = map[string]string{
 	"pkg/connector/client.go|ClientSettings:            m.Bridge.GetHTTPClientSettings(),":            "settings",
 	"pkg/connector/connector.go|cfg := m.Bridge.GetHTTPClientSettings()":                              "settings",
 	// This package.
-	"pkg/commsync/egress.go|return &http.Client{Transport: link, Timeout: timeout}":  "NewLinkClient",
+	"pkg/commsync/egress.go|return &http.Client{Transport: link, Timeout: timeout}": "NewLinkClient",
 }
 
 func repoRoot(t *testing.T) string {
