@@ -286,12 +286,19 @@ func (s metaCatchUp) encryptedPage(ctx context.Context, chat commsync.Chat, curs
 	if err != nil || resp == nil {
 		return commsync.Page{}, catchUpError(err)
 	}
+	return encryptedPageOf(resp), nil
+}
+
+// encryptedPageOf turns one backward page of the secure history (oldest
+// first, as bridgev2 returns it) into a catch-up page (newest first). The
+// cursor stays opaque: fetchMixedHistory reads its own cursor back.
+func encryptedPageOf(resp *bridgev2.FetchMessagesResponse) commsync.Page {
 	page := commsync.Page{HasMore: resp.HasMore, Next: string(resp.Cursor)}
 	for i := len(resp.Messages) - 1; i >= 0; i-- {
 		bm := resp.Messages[i]
 		page.Messages = append(page.Messages, commsync.Message{ID: bm.ID, Timestamp: bm.Timestamp, Data: bm})
 	}
-	return page, nil
+	return page
 }
 
 func (s metaCatchUp) Has(ctx context.Context, chat commsync.Chat, id networkid.MessageID) (bool, error) {
