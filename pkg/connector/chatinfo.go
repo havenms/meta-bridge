@@ -190,7 +190,7 @@ func (m *MetaClient) makeMinimalChatInfo(threadID int64, threadType table.Thread
 func (m *MetaClient) wrapFolderInfo(folder *table.LSUpsertFolder) *bridgev2.ChatInfo {
 	chatInfo := m.makeMinimalChatInfo(folder.ThreadKey, table.FOLDER, -1)
 	chatInfo.Name = &folder.ThreadName
-	chatInfo.Avatar = wrapAvatar(folder.ThreadPictureURL)
+	chatInfo.Avatar = m.wrapAvatar(folder.ThreadPictureURL)
 	return chatInfo
 }
 
@@ -249,7 +249,7 @@ func (m *MetaClient) wrapChatInfo(tbl table.ThreadInfo) *bridgev2.ChatInfo {
 			chatInfo.Name = ptr.Ptr(tbl.GetThreadName())
 		}
 		if tbl.GetThreadPictureUrl() != "" {
-			chatInfo.Avatar = wrapAvatar(tbl.GetThreadPictureUrl())
+			chatInfo.Avatar = m.wrapAvatar(tbl.GetThreadPictureUrl())
 		}
 	}
 	if chatInfo.UserLocal == nil {

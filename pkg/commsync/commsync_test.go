@@ -22,7 +22,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -164,25 +163,6 @@ func TestValidateGatewayURL(t *testing.T) {
 	}
 }
 
-func TestIsCDNHost(t *testing.T) {
-	for host, want := range map[string]bool{
-		"scontent-iad3-1.xx.fbcdn.net":    true,
-		"instagram.fbom1-1.fna.fbcdn.net": true,
-		"scontent.cdninstagram.com":       true,
-		"cdn.fbsbx.com":                   true,
-		"mmg.whatsapp.net":                true,
-		"www.facebook.com":                false,
-		"rupload.facebook.com":            false,
-		"i.instagram.com":                 false,
-		"fbcdn.net.northwind.example":     false,
-		"evilfbcdn.net":                   false,
-	} {
-		if IsCDNHost(host) != want {
-			t.Errorf("%s: want %v", host, want)
-		}
-	}
-}
-
 type recorder struct{ hosts []string }
 
 func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -190,49 +170,61 @@ func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
 }
 
-func TestSplitTransportRoutes(t *testing.T) {
-	link, cdn := &recorder{}, &recorder{}
-	split := &SplitTransport{Link: link, CDN: &CDNTransport{Base: cdn}}
-	for _, raw := range []string{
-		"https://scontent.xx.fbcdn.net/v/t1.jpg",
-		"https://rupload.facebook.com/messenger_image/1",
-		"http://scontent.xx.fbcdn.net/plain.jpg",
-		"https://web.whatsapp.com/ws",
-	} {
-		u, _ := url.Parse(raw)
-		if _, err := split.RoundTrip(&http.Request{URL: u, Header: http.Header{}}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	upload, _ := url.Parse("https://mmg.whatsapp.net/wa-msgr/mms/image/token")
-	if _, err := split.RoundTrip(&http.Request{Method: http.MethodPost, URL: upload, Header: http.Header{}}); err != nil {
+// metaHosts are a page, an upload, and a file on each Meta CDN: every one
+// must go through the link of its login.
+var metaHosts = []string{
+	"https://www.facebook.com/",
+	"https://rupload.facebook.com/messenger_image/1",
+	"https://scontent-iad3-1.xx.fbcdn.net/v/t1.jpg",
+	"https://scontent.cdninstagram.com/v/t51.jpg",
+	"https://cdn.fbsbx.com/v/t59.pdf",
+	"https://mmg.whatsapp.net/v/t62.jpg",
+	"https://video.xx.fbcdn.net/v/t42.mp4",
+}
+
+func get(t *testing.T, ctx context.Context, rt http.RoundTripper, raw string) error {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(cdn.hosts, ",") != "scontent.xx.fbcdn.net" {
-		t.Fatalf("direct hosts: %v", cdn.hosts)
+	resp, err := rt.RoundTrip(req)
+	if err == nil {
+		_ = resp.Body.Close()
 	}
-	if len(link.hosts) != 4 || link.hosts[3] != "mmg.whatsapp.net" {
-		t.Fatalf("link hosts: %v", link.hosts)
-	}
+	return err
 }
 
-func TestCDNTransportRefusesOtherHosts(t *testing.T) {
-	cdn := &recorder{}
-	tr := &CDNTransport{Base: cdn}
-	for _, raw := range []string{"https://www.facebook.com/", "http://scontent.xx.fbcdn.net/a", "https://i.instagram.com/api"} {
-		u, _ := url.Parse(raw)
-		if _, err := tr.RoundTrip(&http.Request{URL: u}); !errors.Is(err, ErrNotCDN) {
-			t.Fatalf("%s: got %v", raw, err)
+func TestContextTransportUsesTheLinkOfTheContext(t *testing.T) {
+	link := &recorder{}
+	tr := &ContextTransport{}
+	for _, raw := range metaHosts {
+		if err := get(t, WithLink(context.Background(), link), tr, raw); err != nil {
+			t.Fatalf("%s: %v", raw, err)
 		}
 	}
-	if len(cdn.hosts) != 0 {
-		t.Fatalf("a refused host left: %v", cdn.hosts)
+	if len(link.hosts) != len(metaHosts) {
+		t.Fatalf("the link carried %d of %d requests", len(link.hosts), len(metaHosts))
 	}
 }
 
-func TestSplitClientFollowsNoRedirect(t *testing.T) {
-	client := NewSplitClient(&recorder{}, time.Second)
-	if client.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
-		t.Fatal("the split client follows a redirect")
+func TestContextTransportResolvesTheLogin(t *testing.T) {
+	link := &recorder{}
+	tr := &ContextTransport{Resolve: func(context.Context) http.RoundTripper { return link }}
+	if err := get(t, context.Background(), tr, metaHosts[2]); err != nil {
+		t.Fatal(err)
+	}
+	if len(link.hosts) != 1 {
+		t.Fatal("the resolved link did not carry the request")
+	}
+}
+
+func TestContextTransportRefusesWithoutALink(t *testing.T) {
+	tr := &ContextTransport{Resolve: func(context.Context) http.RoundTripper { return nil }}
+	for _, raw := range metaHosts {
+		err := get(t, context.Background(), tr, raw)
+		if linkErr, ok := AsLinkError(err); !ok || linkErr.Code != linktransport.CodeNoGateway {
+			t.Fatalf("%s: got %v; want the refusal of the link", raw, err)
+		}
 	}
 }

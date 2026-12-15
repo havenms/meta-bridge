@@ -805,7 +805,7 @@ func (m *MetaClient) handleSetThreadImage(tk handlerParams, evt *table.LSSetThre
 	}
 	return m.wrapChatInfoChange(tk.ID, 0, tk.AdminMessageSender, tk.Type, &bridgev2.ChatInfoChange{
 		ChatInfo: &bridgev2.ChatInfo{
-			Avatar: wrapAvatar(evt.ImageURL),
+			Avatar: m.wrapAvatar(evt.ImageURL),
 		},
 	}, "LSSetThreadImageURL")
 }

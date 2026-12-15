@@ -38,9 +38,10 @@ var devTools = []string{"cmd/dgwparse", "cmd/lscli", "pkg/messagix/bloks/cmd", "
 // bridge to a CDN host only). A new site fails the test until a person
 // checks it and adds it here.
 var knownSites = map[string]string{
-	// The media downloader: the transport is wrapped in CDNTransport on the
-	// next line.
-	"pkg/msgconv/mediadl/download.go|mediaHTTPClient = settings.WithGlobalTimeout(5 * time.Minute).Compile()": "CDN only",
+	// The media downloader: the next line replaces the transport with
+	// ContextTransport (the link of the login), and TestMediaUsesTheLink
+	// checks it.
+	"pkg/msgconv/mediadl/download.go|mediaHTTPClient = settings.WithGlobalTimeout(5 * time.Minute).Compile()": "link",
 	// The encrypted-chat client: useLinkForE2EE sets all three of its pools
 	// before Connect, and SetProxyAddress is never called.
 	`pkg/messagix/e2ee-client.go|e2eeClient := whatsmeow.NewClient(c.device, waLog.Zerolog(c.Logger.With().Str("component", "whatsmeow").Logger()))`: "link",
@@ -67,8 +68,6 @@ var knownSites = map[string]string{
 	"pkg/connector/client.go|ClientSettings:            m.Bridge.GetHTTPClientSettings(),":            "settings",
 	"pkg/connector/connector.go|cfg := m.Bridge.GetHTTPClientSettings()":                              "settings",
 	// This package.
-	"pkg/commsync/egress.go|pool := http.DefaultTransport.(*http.Transport).Clone()": "the direct pool of CDNTransport",
-	"pkg/commsync/egress.go|return &http.Client{":                                    "NewSplitClient",
 	"pkg/commsync/egress.go|return &http.Client{Transport: link, Timeout: timeout}":  "NewLinkClient",
 }
 
@@ -133,4 +132,47 @@ func TestNoDirectPathToMeta(t *testing.T) {
 			t.Errorf("a listed network site is gone; remove it from knownSites: %s", key)
 		}
 	}
+}
+
+// TestMediaUsesTheLink: a Meta CDN file leaves from the person's computer,
+// never from the bridge. The shared downloader and the encrypted-chat
+// client both get the link, and no file keeps a CDN host list that could
+// route around it.
+func TestMediaUsesTheLink(t *testing.T) {
+	root := repoRoot(t)
+	read := func(rel string) string {
+		data, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if !strings.Contains(read("pkg/msgconv/mediadl/download.go"), "mediaHTTPClient.Transport = &commsync.ContextTransport{Resolve: linkOfLogin}") {
+		t.Error("the media downloader does not use the link of its login")
+	}
+	if !strings.Contains(read("pkg/connector/commsync.go"), "cli.SetMediaHTTPClient(commsync.NewLinkClient(link,") {
+		t.Error("the encrypted-chat media client does not use the link")
+	}
+	cdn := regexp.MustCompile(`(?i)CDNSuffixes|CDNTransport|directPool|SplitTransport`)
+	err := filepath.WalkDir(filepath.Join(root, "pkg"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		if loc := cdn.FindStringIndex(read(mustRel(t, root, path))); loc != nil {
+			t.Errorf("%s: a direct path for CDN files is back", mustRel(t, root, path))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustRel(t *testing.T, root, path string) string {
+	t.Helper()
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rel
 }

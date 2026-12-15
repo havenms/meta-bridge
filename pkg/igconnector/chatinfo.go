@@ -32,6 +32,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
 
+	"go.mau.fi/mautrix-meta/pkg/commsync"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
@@ -109,7 +110,7 @@ func (ic *IGClient) wrapUserInfo(info *slidetypes.User) *bridgev2.UserInfo {
 			Username:    info.Username,
 			ID:          info.InteropMessagingUserFBID,
 		})),
-		Avatar:       wrapAvatar(info.ProfilePicURL),
+		Avatar:       ic.wrapAvatar(info.ProfilePicURL),
 		IsBot:        new(info.AIAgentType != ""),
 		ExtraUpdates: ic.updateGhostIGID(info.Username, info.ID, info.InteropMessagingUserFBID),
 	}
@@ -134,12 +135,12 @@ func (ic *IGClient) wrapSearchResultInfo(info *slidetypes.SearchResult) *bridgev
 			Username:    info.Username,
 			ID:          info.InteropMessagingUserFBID,
 		})),
-		Avatar:       wrapAvatar(info.ProfilePicURL),
+		Avatar:       ic.wrapAvatar(info.ProfilePicURL),
 		ExtraUpdates: ic.updateGhostIGID(info.Username, info.PK, info.InteropMessagingUserFBID),
 	}
 }
 
-func wrapAvatar(avatarURL string) *bridgev2.Avatar {
+func (ic *IGClient) wrapAvatar(avatarURL string) *bridgev2.Avatar {
 	if avatarURL == "" {
 		return &bridgev2.Avatar{Remove: true}
 	}
@@ -148,7 +149,7 @@ func wrapAvatar(avatarURL string) *bridgev2.Avatar {
 	return &bridgev2.Avatar{
 		ID: networkid.AvatarID(avatarID),
 		Get: func(ctx context.Context) ([]byte, error) {
-			return mediadl.DownloadAvatar(ctx, avatarURL)
+			return mediadl.DownloadAvatar(commsync.WithLink(ctx, ic.CommSyncLink()), avatarURL)
 		},
 	}
 }
@@ -217,7 +218,7 @@ func (ic *IGClient) wrapChatInfo(info *slidetypes.ThreadInfo) *bridgev2.ChatInfo
 	if info.IsGroup || len(info.Users) > 1 {
 		roomType = database.RoomTypeDefault
 		name = &info.ThreadTitle
-		avatar = wrapAvatar(info.ThreadImageURL)
+		avatar = ic.wrapAvatar(info.ThreadImageURL)
 	}
 	var mutedUntil *time.Time
 	if ptr.Val(info.IsMuted) {

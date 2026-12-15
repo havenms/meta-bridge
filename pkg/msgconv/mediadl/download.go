@@ -41,13 +41,10 @@ import (
 var mediaHTTPClient *http.Client
 var BypassOnionForMedia bool
 
+// SetProxy does nothing in CommSync: every media download goes through the
+// link of its login (commsync/egress.go), never through a proxy.
 func SetProxy(proxy string) {
-	parsedURL := exerrors.Must(url.Parse(proxy))
-	transport := mediaHTTPClient.Transport
-	if cdn, ok := transport.(*commsync.CDNTransport); ok {
-		transport = cdn.Base
-	}
-	transport.(*http.Transport).Proxy = http.ProxyURL(parsedURL)
+	_ = exerrors.Must(url.Parse(proxy))
 }
 
 func SetHTTP(settings exhttp.ClientSettings) {
@@ -56,9 +53,9 @@ func SetHTTP(settings exhttp.ClientSettings) {
 		settings.InsecureTLS = true
 	}
 	mediaHTTPClient = settings.WithGlobalTimeout(5 * time.Minute).Compile()
-	// CommSync: a media download carries no session, so it leaves from the
-	// bridge, and only to a CDN host of Meta (commsync/egress.go).
-	mediaHTTPClient.Transport = &commsync.CDNTransport{Base: mediaHTTPClient.Transport}
+	// CommSync: every media download goes through the link of its login
+	// (commsync/egress.go): the context names the login.
+	mediaHTTPClient.Transport = &commsync.ContextTransport{Resolve: linkOfLogin}
 	mediaHTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if req.URL.Hostname() == "video.xx.fbcdn.net" {
 			return http.ErrUseLastResponse
@@ -252,4 +249,16 @@ func downloadChunkedVideo(ctx context.Context, mime, url string, maxSize int64) 
 		url:       url,
 		totalSize: resp.ContentLength,
 	}, nil
+}
+
+// linkOfLogin finds the link of the login that msgconv put in the context.
+func linkOfLogin(ctx context.Context) http.RoundTripper {
+	login, ok := ctx.Value(ContextKeyUserLogin).(*bridgev2.UserLogin)
+	if !ok || login == nil {
+		return nil
+	}
+	if holder, ok := login.Client.(commsync.LinkHolder); ok {
+		return holder.CommSyncLink()
+	}
+	return nil
 }

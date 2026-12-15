@@ -17,6 +17,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"go.mau.fi/mautrix-meta/pkg/commsync"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
 )
@@ -111,7 +112,7 @@ func (ic *IGClient) ListImagePacks(ctx context.Context) ([]*event.ImagePackMetad
 }
 
 func (ic *IGClient) uploadSticker(ctx context.Context, mediaURL, name string) (id.ContentURIString, string, int, error) {
-	_, reader, err := mediadl.DownloadMedia(ctx, "image/*", mediaURL, maxStickerSize)
+	_, reader, err := mediadl.DownloadMedia(commsync.WithLink(ctx, ic.CommSyncLink()), "image/*", mediaURL, maxStickerSize)
 	if err != nil {
 		return "", "", 0, err
 	}

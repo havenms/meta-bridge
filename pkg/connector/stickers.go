@@ -13,6 +13,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"go.mau.fi/mautrix-meta/pkg/commsync"
 	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
 )
@@ -107,7 +108,7 @@ func (m *MetaClient) DownloadImagePack(ctx context.Context, url string) (*bridge
 }
 
 func (m *MetaClient) uploadSticker(ctx context.Context, url, name string) (id.ContentURIString, string, int, error) {
-	_, reader, err := mediadl.DownloadMedia(ctx, "image/*", url, maxStickerSize)
+	_, reader, err := mediadl.DownloadMedia(commsync.WithLink(ctx, m.CommSyncLink()), "image/*", url, maxStickerSize)
 	if err != nil {
 		return "", "", 0, err
 	}

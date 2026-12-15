@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync/atomic"
 	"time"
 
@@ -285,4 +286,13 @@ func (s igCatchUp) Queue(ctx context.Context, chat commsync.Chat, msgs []commsyn
 		complete()
 	}
 	return err
+}
+
+// CommSyncLink is the link of this login (commsync.LinkHolder). A media
+// download finds it through the login in its context.
+func (ic *IGClient) CommSyncLink() http.RoundTripper {
+	if ic.commsync.link == nil {
+		return nil
+	}
+	return ic.commsync.link.Transport
 }

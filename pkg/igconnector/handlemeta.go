@@ -725,7 +725,7 @@ func (ic *IGClient) handleThreadName(portalKey networkid.PortalKey, evt *slidety
 
 func (ic *IGClient) handleThreadImage(portalKey networkid.PortalKey, evt *slidetypes.UpdateThreadImageEvent) bridgev2.EventHandlingResult {
 	return ic.handleMessageChatInfoChange(portalKey, evt.Message, &bridgev2.ChatInfo{
-		Avatar: wrapAvatar(evt.ThreadImage.URI),
+		Avatar: ic.wrapAvatar(evt.ThreadImage.URI),
 	})
 }
 

@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -92,7 +93,7 @@ func (m *MetaClient) useLinkForE2EE(cli *whatsmeow.Client) {
 	link := m.commsync.link.Transport
 	cli.SetWebsocketHTTPClient(commsync.NewLinkClient(link, 0))
 	cli.SetPreLoginHTTPClient(commsync.NewLinkClient(link, 0))
-	cli.SetMediaHTTPClient(commsync.NewSplitClient(link, 5*time.Minute))
+	cli.SetMediaHTTPClient(commsync.NewLinkClient(link, 5*time.Minute))
 }
 
 // streamUp starts the catch-up and records that the socket is connected.
@@ -370,4 +371,13 @@ func (m *MetaClient) collectHistory(ctx context.Context, threadID, ts int64, msg
 		return &table.UpsertMessages{Range: &table.LSInsertNewMessageRange{ThreadKey: threadID}}, nil
 	}
 	return collector.UpsertMessages, nil
+}
+
+// CommSyncLink is the link of this login (commsync.LinkHolder). A media
+// download finds it through the login in its context.
+func (m *MetaClient) CommSyncLink() http.RoundTripper {
+	if m.commsync.link == nil {
+		return nil
+	}
+	return m.commsync.link.Transport
 }

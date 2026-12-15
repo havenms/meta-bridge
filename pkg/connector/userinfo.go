@@ -11,6 +11,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 
+	"go.mau.fi/mautrix-meta/pkg/commsync"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
 	"go.mau.fi/mautrix-meta/pkg/messagix/types"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
@@ -53,12 +54,12 @@ func (m *MetaClient) wrapUserInfo(info types.UserInfo) *bridgev2.UserInfo {
 			Username:    info.GetUsername(),
 			ID:          info.GetFBID(),
 		})),
-		Avatar: wrapAvatar(info.GetAvatarURL()),
+		Avatar: m.wrapAvatar(info.GetAvatarURL()),
 		IsBot:  ptr.Ptr(info.GetFBID() == MetaAIInstagramID || info.GetFBID() == MetaAIMessengerID), // TODO do this in a less hardcoded way?
 	}
 }
 
-func wrapAvatar(avatarURL string) *bridgev2.Avatar {
+func (m *MetaClient) wrapAvatar(avatarURL string) *bridgev2.Avatar {
 	if avatarURL == "" {
 		return &bridgev2.Avatar{Remove: true}
 	}
@@ -67,7 +68,7 @@ func wrapAvatar(avatarURL string) *bridgev2.Avatar {
 	return &bridgev2.Avatar{
 		ID: networkid.AvatarID(avatarID),
 		Get: func(ctx context.Context) ([]byte, error) {
-			return mediadl.DownloadAvatar(ctx, avatarURL)
+			return mediadl.DownloadAvatar(commsync.WithLink(ctx, m.CommSyncLink()), avatarURL)
 		},
 	}
 }
