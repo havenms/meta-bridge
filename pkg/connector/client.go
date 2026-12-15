@@ -23,6 +23,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/status"
 
+	"go.mau.fi/mautrix-meta/pkg/commsync"
 	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
@@ -102,6 +103,8 @@ type MetaClient struct {
 	requestedHybridKeys *exsync.Set[int64]
 
 	historyUploads historyUploadQueue
+
+	commsync commsyncState
 }
 
 func (m *MetaConnector) getMessagixConfig() *messagix.Config {
@@ -138,6 +141,7 @@ func (m *MetaConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserL
 		connectWaiter:     exsync.NewEvent(),
 		e2eeConnectWaiter: exsync.NewEvent(),
 	}
+	c.initCommSync()
 	c.editChannels = exsync.NewMap[string, chan *FBEditEvent]()
 	login.Client = c
 	return nil
@@ -156,6 +160,7 @@ func (m *MetaClient) ensureMessagixClient() {
 			m.UserLogin.Log.With().Str("component", "messagix").Logger(),
 			m.Main.getMessagixConfig(),
 		)
+		m.useLink()
 		m.Client.SetEventHandler(m.handleMetaEvent)
 		m.Client.MessengerLite.SetNativeSession(m.LoginMeta.NativeSession)
 		if m.Main.Config.ProxyOther && m.Main.Bridge.Config.Proxy.IsConfigured() {
@@ -225,6 +230,7 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 		zerolog.Ctx(ctx).Debug().Stringer("retry_in", retryIn).Msg("Sleeping before retrying connection")
 		select {
 		case <-time.After(retryIn):
+		case <-m.commsync.link.Wake():
 		case <-retryCtx.Done():
 			zerolog.Ctx(ctx).Err(ctx.Err()).Msg("Connection cancelled during sleep")
 			return
@@ -344,6 +350,14 @@ func (m *MetaClient) connectWithRetry(retryCtx, ctx context.Context, attempts in
 				Error:      MetaConnectError,
 			})
 			m.connectWithRetry(retryCtx, ctx, attempts+1)
+		} else if commsync.IsNotSentLinkError(err) {
+			// CommSync: the computer is offline. Try again until it is back,
+			// and at once on its next online edge.
+			m.UserLogin.BridgeState.Send(status.BridgeState{
+				StateEvent: status.StateTransientDisconnect,
+				Error:      MetaLinkUnavailable,
+			})
+			m.connectWithRetry(retryCtx, ctx, min(attempts+1, commsync.LinkRetryAttempts))
 		} else if attempts < MaxConnectRetries && !errors.Is(err, httpclient.ErrVersionIDNotFound) {
 			m.UserLogin.BridgeState.Send(status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,
@@ -606,9 +620,7 @@ func (m *MetaClient) connectE2EE() error {
 	if err != nil {
 		return fmt.Errorf("failed to prepare e2ee client: %w", err)
 	}
-	if m.Main.Config.ProxyE2EE && m.Main.Bridge.Config.Proxy.URL != "" {
-		m.E2EEClient.SetProxyAddress(m.Main.Bridge.Config.Proxy.URL)
-	}
+	m.useLinkForE2EE(m.E2EEClient)
 	if m.Main.Bridge.Config.PortalEventBuffer == 0 {
 		m.E2EEClient.SynchronousAck = true
 		m.E2EEClient.EnableDecryptedEventBuffer = true
@@ -649,6 +661,7 @@ func (m *MetaClient) saveConnectionState(ctx context.Context, state json.RawMess
 }
 
 func (m *MetaClient) Disconnect() {
+	m.stopCommSync()
 	state := m.disconnect(true)
 	if !m.initialTableHandled.Load() {
 		if state != nil {
@@ -668,6 +681,7 @@ func (m *MetaClient) Disconnect() {
 }
 
 func (m *MetaClient) disconnect(dumpState bool) (state json.RawMessage) {
+	m.commsync.incoming.StreamDown()
 	m.permanentErrored.Store(false)
 	if stopConnectAttempt := m.stopConnectAttempt.Swap(nil); stopConnectAttempt != nil {
 		(*stopConnectAttempt)()
@@ -811,7 +825,7 @@ func (m *MetaClient) resetWADevice() {
 	m.LoginMeta.WADeviceID = 0
 }
 
-func (m *MetaClient) FillBridgeState(state status.BridgeState) status.BridgeState {
+func (m *MetaClient) fillBridgeState(state status.BridgeState) status.BridgeState {
 	// The Meta bridge internally has two states - one for connection to meta and one for whatsapp;
 	// as such we need to merge the two states when sending updates and pick the "worst case".
 	// A whatsapp failure only affects encrypted chats, so it's reported on top of a connected meta state
@@ -846,6 +860,10 @@ func (m *MetaClient) FillBridgeState(state status.BridgeState) status.BridgeStat
 		state.Info["login_user_agent"] = m.LoginMeta.LoginUA
 	}
 	return state
+}
+
+func (m *MetaClient) FillBridgeState(state status.BridgeState) status.BridgeState {
+	return m.fillCommSyncState(m.fillBridgeState(state))
 }
 
 func (m *MetaClient) sendBridgeState(state status.BridgeState) {

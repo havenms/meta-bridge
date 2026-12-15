@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	linktransport "github.com/havenms/bridge-linktransport"
 	"github.com/imroc/req/v3"
 	utls "github.com/refraction-networking/utls"
 	"github.com/rs/zerolog"
@@ -41,6 +42,11 @@ type HTTPClient struct {
 	uploadHTTP      *http.Client
 	lsSyncHTTP      *http.Client
 	websocketClient *http.Client
+	// linkTransport carries every request of this client (CommSync Link).
+	// It starts as the refusing transport, so a client that never got a
+	// sign-in cannot reach Meta.
+	linkTransport   http.RoundTripper
+	linkLogin       string
 	proxyAddr       string
 	proxyLock       sync.Mutex
 	GetNewProxy     func(ctx context.Context, reason string) (string, error)
@@ -65,9 +71,40 @@ func NewHTTPClient(cli Client, configs *Configs, settings exhttp.ClientSettings)
 		graphQLRequests: 1,
 		lsRequests:      0,
 		configs:         configs,
+		linkTransport:   linktransport.Refusing,
 	}
 	c.SetConfig(settings)
 	return c
+}
+
+// SetLinkTransport sets the CommSync Link transport of the client, and the
+// link credential that it carries. Every request of the client, the
+// WebSockets included, goes through it from now on.
+func (c *HTTPClient) SetLinkTransport(transport http.RoundTripper, linkLogin string) {
+	if transport == nil {
+		transport = linktransport.Refusing
+	}
+	c.linkTransport = transport
+	c.linkLogin = linkLogin
+	c.SetConfig(c.HTTPSettings)
+}
+
+// LinkLogin is the link credential of the client.
+func (c *HTTPClient) LinkLogin() string {
+	if c == nil {
+		return ""
+	}
+	return c.linkLogin
+}
+
+// useLink points every client at the link transport. The timeouts stay as
+// upstream sets them; a proxy setting has no effect.
+func (c *HTTPClient) useLink() {
+	link := c.linkTransport
+	c.HTTP.Transport = link
+	c.uploadHTTP.Transport = link
+	c.lsSyncHTTP.Transport = link
+	c.websocketClient = &http.Client{Transport: link, Timeout: WebsocketHandshakeTimeout}
 }
 
 func (c *HTTPClient) SetConfigs(configs *Configs) {
@@ -84,6 +121,14 @@ func (c *HTTPClient) SetInstagramNativeMode(native bool) {
 }
 
 func (c *HTTPClient) SetTransportOverride(transport http.RoundTripper) {
+	if c.linkTransport != nil {
+		// CommSync: only the link carries a request. The native login flows
+		// that use an override are not offered (commsync.FilterLoginFlows).
+		if transport != nil {
+			c.log.Warn().Msg("Ignoring an HTTP transport override: every request goes through CommSync Link")
+		}
+		return
+	}
 	c.HTTP.Timeout = 0
 	if transport == nil {
 		transport = c.ownedTransport
@@ -131,7 +176,9 @@ func (c *HTTPClient) SetConfig(settings exhttp.ClientSettings) {
 	c.lsSyncHTTP = req.WithTransportOverride(lsSyncSettings, lsSyncReqClient).Compile()
 	c.lsSyncHTTP.CheckRedirect = c.checkHTTPRedirect
 	c.HTTP.CheckRedirect = c.checkHTTPRedirect
-	if oldHTTP != nil && oldHTTP.Transport != oldTransport {
+	if c.linkTransport != nil {
+		c.useLink()
+	} else if oldHTTP != nil && oldHTTP.Transport != oldTransport {
 		c.SetTransportOverride(oldHTTP.Transport)
 	}
 	if oldTransport != nil {
@@ -217,14 +264,14 @@ func (c *HTTPClient) newReqClient() *req.Client {
 }
 
 func (c *HTTPClient) uploadClient() *http.Client {
-	if c.HTTP.Transport != c.ownedTransport {
+	if c.linkTransport == nil && c.HTTP.Transport != c.ownedTransport {
 		return c.HTTP
 	}
 	return c.uploadHTTP
 }
 
 func (c *HTTPClient) lsSyncClient() *http.Client {
-	if c.HTTP.Transport != c.ownedTransport {
+	if c.linkTransport == nil && c.HTTP.Transport != c.ownedTransport {
 		return c.HTTP
 	}
 	return c.lsSyncHTTP

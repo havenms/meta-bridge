@@ -15,6 +15,7 @@ import (
 	"go.mau.fi/util/l10n"
 	"go.mau.fi/util/shape"
 
+	"go.mau.fi/mautrix-meta/pkg/commsync"
 	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
@@ -77,6 +78,9 @@ const instagramExtractJS = `(() => {
 })()`
 
 func (ic *IGConnector) CreateLogin(ctx context.Context, user *bridgev2.User, flowID string) (bridgev2.LoginProcess, error) {
+	if flowID != FlowIDCookies {
+		return nil, bridgev2.ErrInvalidLoginFlowID
+	}
 	switch flowID {
 	case FlowIDAndroidNative:
 		return &MetaNativeLogin{User: user, Main: ic, nativeLogin: true}, nil
@@ -105,7 +109,10 @@ var (
 )
 
 func (ic *IGConnector) GetLoginFlows() []bridgev2.LoginFlow {
-	return []bridgev2.LoginFlow{loginFlowInstagramNative, loginFlowInstagram, loginFlowInstagramPassword}
+	// CommSync: only the instagram.com cookie flow. The person signs in on
+	// the real instagram.com page on their own computer (CommSync Link), and
+	// the other flows send a password or a token from the bridge.
+	return []bridgev2.LoginFlow{loginFlowInstagram}
 }
 
 type MetaCookieLogin struct {
@@ -154,7 +161,7 @@ func (m *MetaCookieLogin) Start(ctx context.Context) (*bridgev2.LoginStep, error
 
 func (m *MetaCookieLogin) Cancel() {}
 
-func getInstaClient(ctx context.Context, log zerolog.Logger, conn *IGConnector, c *cookies.Cookies, useProxy bool) (*instameow.Client, error) {
+func getInstaClient(ctx context.Context, log zerolog.Logger, conn *IGConnector, c *cookies.Cookies, useProxy bool, linkLogin string) (*instameow.Client, error) {
 	client := instameow.NewClient(instameow.ClientParams{
 		Cookies:                   c,
 		Log:                       log,
@@ -162,6 +169,7 @@ func getInstaClient(ctx context.Context, log zerolog.Logger, conn *IGConnector, 
 		DisableTyping:             conn.Config.DisableTyping,
 		LogRedactedLoginResponses: conn.Config.LogRedactedLoginResponses,
 	})
+	client.GetHTTP().SetLinkTransport(commsync.LinkTransport(conn.Config.LinkGatewayURL, linkLogin), linkLogin)
 	if useProxy && conn.Bridge.Config.Proxy.IsConfigured() {
 		client.GetHTTP().GetNewProxy = conn.Bridge.GetProxy
 		if !client.GetHTTP().UpdateProxy(ctx, "login") {
@@ -203,7 +211,9 @@ func loginWithCookies(
 	user, mailbox, err := client.LoadIndex(ctx)
 	if err != nil {
 		log.Err(err).Msg("Failed to load messages page for login")
-		if errors.Is(err, httpclient.ErrRateLimited) {
+		if linkErr := commsync.LinkUnavailable(err); linkErr != nil {
+			return nil, linkErr
+		} else if errors.Is(err, httpclient.ErrRateLimited) {
 			return nil, loginerrors.RateLimited
 		} else if errors.Is(err, httpclient.ErrChallengeRequired) {
 			return nil, redirectedLoginError{loginerrors.Challenge, err}
@@ -237,6 +247,9 @@ func loginWithCookies(
 	}
 	client.SetInstagramNativeSession(nativeSession)
 	loginID := metaid.MakeUserLoginID(ownFBID)
+	if err = commsync.CheckLoginInUse(ctx, conn.Bridge, loginID, bridgeUser); err != nil {
+		return nil, err
+	}
 	var loginUA string
 	if req, ok := ctx.Value("fi.mau.provision.request").(*http.Request); ok {
 		loginUA = req.Header.Get("User-Agent")
@@ -254,8 +267,9 @@ func loginWithCookies(
 			LoginUA:                loginUA,
 			IGID:                   user.ID,
 			InstagramNativeSession: nativeSession,
+			LinkLogin:              client.GetHTTP().LinkLogin(),
 		},
-	}, nil)
+	}, &bridgev2.NewLoginParams{DeleteOnConflict: false})
 	if err != nil {
 		return nil, fmt.Errorf("failed to save new login: %w", err)
 	}
@@ -320,6 +334,7 @@ func (ic *IGConnector) saveInstagramWebDevice(ctx context.Context, user *bridgev
 }
 
 func submitInstagramCookies(ctx context.Context, conn *IGConnector, user *bridgev2.User, strCookies map[string]string, nativeSession *types.InstagramNativeSession) (*bridgev2.LoginStep, error) {
+	linkLogin := commsync.TakeLinkLogin(strCookies)
 	c := &cookies.Cookies{Platform: types.Instagram}
 	strCookiesCopy := map[cookies.MetaCookieName]string{}
 	for key, val := range strCookies {
@@ -333,7 +348,7 @@ func submitInstagramCookies(ctx context.Context, conn *IGConnector, user *bridge
 	}
 
 	log := user.Log.With().Str("component", "instameow").Logger()
-	client, err := getInstaClient(ctx, log, conn, c, conn.Config.ProxyOther)
+	client, err := getInstaClient(ctx, log, conn, c, conn.Config.ProxyOther, linkLogin)
 	if err != nil {
 		return nil, err
 	}

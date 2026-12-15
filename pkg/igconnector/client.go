@@ -32,6 +32,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/status"
 
+	"go.mau.fi/mautrix-meta/pkg/commsync"
 	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/instameow/directtypes"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
@@ -80,6 +81,8 @@ type IGClient struct {
 	stickerTrayFetchedAt time.Time
 	stickerPacks         *exsync.Map[string, cachedStickerPack]
 	stickerPackLock      exsync.KeyedMutex[string]
+
+	commsync commsyncState
 }
 
 func (ic *IGConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin) error {
@@ -102,6 +105,7 @@ func (ic *IGConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLo
 
 		nativeUsersWithoutFBID: exsync.NewMap[int64, *directtypes.User](),
 	}
+	c.initCommSync()
 	login.Client = c
 	return nil
 }
@@ -128,6 +132,7 @@ func (ic *IGClient) ensureIGClient() {
 
 			LogRedactedLoginResponses: ic.Main.Config.LogRedactedLoginResponses,
 		})
+		ic.useLink()
 		if ic.Main.Config.ProxyOther && ic.Main.Bridge.Config.Proxy.IsConfigured() {
 			ic.Client.GetHTTP().GetNewProxy = ic.Main.Bridge.GetProxy
 		}
@@ -258,6 +263,7 @@ func (ic *IGClient) connectWithRetry(retryCtx, ctx context.Context, attempts int
 		zerolog.Ctx(ctx).Debug().Stringer("retry_in", retryIn).Msg("Sleeping before retrying connection")
 		select {
 		case <-time.After(retryIn):
+		case <-ic.commsync.link.Wake():
 		case <-retryCtx.Done():
 			zerolog.Ctx(ctx).Err(ctx.Err()).Msg("Connection cancelled during sleep")
 			return
@@ -291,7 +297,15 @@ func (ic *IGClient) connectWithRetry(retryCtx, ctx context.Context, attempts int
 	}
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to load index")
-		if state := ic.errorToBridgeState(ctx, err); state != nil {
+		if commsync.IsNotSentLinkError(err) {
+			// CommSync: the computer is offline. Try again until it is back,
+			// and at once on its next online edge.
+			ic.UserLogin.BridgeState.Send(status.BridgeState{
+				StateEvent: status.StateTransientDisconnect,
+				Error:      MetaLinkUnavailable,
+			})
+			ic.connectWithRetry(retryCtx, ctx, min(attempts+1, commsync.LinkRetryAttempts))
+		} else if state := ic.errorToBridgeState(ctx, err); state != nil {
 			ic.UserLogin.BridgeState.Send(*state)
 		} else if lsErr := (&types.ErrorResponse{}); errors.As(err, &lsErr) {
 			if errors.Is(err, types.ErrPleaseReloadPage) {
@@ -392,6 +406,7 @@ func (ic *IGClient) connectWithMailbox(ctx, retryCtx context.Context, currentUse
 }
 
 func (ic *IGClient) Disconnect() {
+	ic.stopCommSync()
 	ic.cancelPeriodicReconnect()
 	ic.permanentErrored.Store(false)
 	if stopConnectAttempt := ic.stopConnectAttempt.Swap(nil); stopConnectAttempt != nil {

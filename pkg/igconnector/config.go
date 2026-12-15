@@ -24,6 +24,8 @@ import (
 
 	up "go.mau.fi/util/configupgrade"
 	"gopkg.in/yaml.v3"
+
+	"go.mau.fi/mautrix-meta/pkg/commsync"
 )
 
 //go:embed example-config.yaml
@@ -49,6 +51,10 @@ type Config struct {
 	LogRedactedLoginResponses bool `yaml:"log_redacted_login_responses"`
 
 	ThreadBackfill ThreadBackfillConfig `yaml:"thread_backfill"`
+
+	// LinkGatewayURL is the CommSync Link gateway. Every Meta request of a
+	// sign-in goes through it. Empty refuses every request.
+	LinkGatewayURL string `yaml:"link_gateway_url"`
 }
 
 type ThreadBackfillConfig struct {
@@ -73,7 +79,10 @@ func (c *Config) UnmarshalYAML(node *yaml.Node) error {
 
 func (c *Config) PostProcess() (err error) {
 	c.displaynameTemplate, err = template.New("displayname").Parse(c.DisplaynameTemplate)
-	return err
+	if err != nil {
+		return err
+	}
+	return commsync.ValidateGatewayURL(c.LinkGatewayURL)
 }
 
 func upgradeConfig(helper up.Helper) {
@@ -90,6 +99,7 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Bool, "log_redacted_login_responses")
 	helper.Copy(up.Int, "thread_backfill", "batch_count")
 	helper.Copy(up.Str|up.Int, "thread_backfill", "batch_delay")
+	helper.Copy(up.Str, "link_gateway_url")
 	helper.Copy(up.Int, "thread_backfill", "max_concurrent")
 }
 

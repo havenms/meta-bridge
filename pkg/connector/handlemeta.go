@@ -99,6 +99,7 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 		go m.tryConnectE2EE(false)
 		m.metaState = status.BridgeState{StateEvent: status.StateConnected}
 		m.sendBridgeState(m.metaState)
+		m.streamUp()
 		if tbl := m.initialTable.Swap(nil); tbl != nil {
 			log.Debug().Msg("Handling cached initial table")
 			m.parseAndQueueTable(ctx, tbl, true)
@@ -112,6 +113,7 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 	case *messagix.TransientDisconnectEvent:
 		log.Debug().Err(evt.Err).Msg("Disconnected from Meta socket")
 		m.connectWaiter.Clear()
+		m.commsync.incoming.StreamDown()
 		if m.metaState.StateEvent != status.StateBadCredentials {
 			m.metaState = status.BridgeState{
 				StateEvent: status.StateTransientDisconnect,
@@ -132,6 +134,7 @@ func (m *MetaClient) handleMetaEvent(ctx context.Context, rawEvt any) {
 		}
 		log.Debug().Msg("Reconnected to Meta socket")
 		m.connectWaiter.Set()
+		m.streamUp()
 		m.requestedThreads.Clear()
 		m.retryPendingPolls(ctx)
 		if m.metaState.StateEvent != status.StateBadCredentials {

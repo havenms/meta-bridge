@@ -19,6 +19,7 @@ import (
 	"go.mau.fi/util/l10n"
 	"go.mau.fi/util/shape"
 
+	"go.mau.fi/mautrix-meta/pkg/commsync"
 	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/bloks"
 	"go.mau.fi/mautrix-meta/pkg/messagix/cookies"
@@ -44,6 +45,9 @@ const (
 )
 
 func (m *MetaConnector) CreateLogin(ctx context.Context, user *bridgev2.User, flowID string) (bridgev2.LoginProcess, error) {
+	if flowID != FlowIDFacebookCookies {
+		return nil, bridgev2.ErrInvalidLoginFlowID
+	}
 	var plat types.Platform
 	switch flowID {
 	case FlowIDFacebookCookies:
@@ -113,7 +117,10 @@ var (
 )
 
 func (m *MetaConnector) GetLoginFlows() []bridgev2.LoginFlow {
-	return []bridgev2.LoginFlow{loginFlowFacebook, loginFlowMessenger, loginFlowMessengerLiteIOS, loginFlowMessengerLiteAndroid}
+	// CommSync: only the facebook.com cookie flow. The person signs in on
+	// the real facebook.com page on their own computer (CommSync Link), and
+	// the other flows send a password or a token from the bridge.
+	return []bridgev2.LoginFlow{loginFlowFacebook}
 }
 
 type MetaCookieLogin struct {
@@ -237,8 +244,9 @@ func (m *MetaCookieLogin) Start(ctx context.Context) (*bridgev2.LoginStep, error
 
 func (m *MetaCookieLogin) Cancel() {}
 
-func getMessagixClient(ctx context.Context, log zerolog.Logger, conn *MetaConnector, c *cookies.Cookies, useProxy bool) (*messagix.Client, error) {
+func getMessagixClient(ctx context.Context, log zerolog.Logger, conn *MetaConnector, c *cookies.Cookies, useProxy bool, linkLogin string) (*messagix.Client, error) {
 	client := messagix.NewClient(c, log, conn.getMessagixConfig())
+	client.GetHTTP().SetLinkTransport(commsync.LinkTransport(conn.Config.LinkGatewayURL, linkLogin), linkLogin)
 	if useProxy && conn.Bridge.Config.Proxy.IsConfigured() {
 		client.GetHTTP().GetNewProxy = conn.Bridge.GetProxy
 		if !client.GetHTTP().UpdateProxy(ctx, "login") {
@@ -272,7 +280,9 @@ func loginWithCookies(
 	user, tbl, err := client.LoadMessagesPage(ctx)
 	if err != nil {
 		log.Err(err).Msg("Failed to load messages page for login")
-		if errors.Is(err, httpclient.ErrChallengeRequired) {
+		if linkErr := commsync.LinkUnavailable(err); linkErr != nil {
+			return nil, linkErr
+		} else if errors.Is(err, httpclient.ErrChallengeRequired) {
 			return nil, loginerrors.Challenge
 		} else if errors.Is(err, httpclient.ErrCheckpointRequired) {
 			return nil, loginerrors.Checkpoint
@@ -294,6 +304,9 @@ func loginWithCookies(
 	if id != c.GetUserID() {
 		return nil, fmt.Errorf("logged-in account does not match cookies")
 	}
+	if err = commsync.CheckLoginInUse(ctx, conn.Bridge, loginID, bridgeUser); err != nil {
+		return nil, err
+	}
 	var loginUA string
 	if req, ok := ctx.Value("fi.mau.provision.request").(*http.Request); ok {
 		loginUA = req.Header.Get("User-Agent")
@@ -309,8 +322,9 @@ func loginWithCookies(
 			Cookies:       c,
 			LoginUA:       loginUA,
 			NativeSession: nativeSession,
+			LinkLogin:     client.GetHTTP().LinkLogin(),
 		},
-	}, nil)
+	}, &bridgev2.NewLoginParams{DeleteOnConflict: false})
 	if err != nil {
 		return nil, fmt.Errorf("failed to save new login: %w", err)
 	}
@@ -341,6 +355,7 @@ func (m *MetaCookieLogin) SubmitCookies(ctx context.Context, strCookies map[stri
 }
 
 func (m *MessengerHistoryLogin) submitWebCookies(ctx context.Context, conn *MetaConnector, user *bridgev2.User, plat types.Platform, strCookies map[string]string) (*bridgev2.LoginStep, error) {
+	linkLogin := commsync.TakeLinkLogin(strCookies)
 	c := &cookies.Cookies{Platform: plat}
 	strCookiesCopy := map[cookies.MetaCookieName]string{}
 	for key, val := range strCookies {
@@ -354,7 +369,7 @@ func (m *MessengerHistoryLogin) submitWebCookies(ctx context.Context, conn *Meta
 	}
 
 	log := zerolog.Ctx(ctx).With().Str("component", "messagix").Logger()
-	client, err := getMessagixClient(ctx, log, conn, c, conn.Config.ProxyOther)
+	client, err := getMessagixClient(ctx, log, conn, c, conn.Config.ProxyOther, linkLogin)
 	if err != nil {
 		return nil, err
 	}
@@ -461,7 +476,7 @@ func (m *MetaNativeLogin) setupClient(ctx context.Context) error {
 	fakeCookies := &cookies.Cookies{
 		Platform: m.Mode,
 	}
-	client, err := getMessagixClient(ctx, log, m.Main, fakeCookies, m.Main.Config.ProxyMessengerLite)
+	client, err := getMessagixClient(ctx, log, m.Main, fakeCookies, m.Main.Config.ProxyMessengerLite, "")
 	if err != nil {
 		return err
 	}
@@ -583,7 +598,7 @@ func (m *MetaNativeLogin) completePhoneCookieLogin(ctx context.Context, strCooki
 		}
 	}
 
-	newClient, err := getMessagixClient(ctx, log, m.Main, &cookies.Cookies{Platform: types.MessengerLiteAndroid}, m.Main.Config.ProxyOther)
+	newClient, err := getMessagixClient(ctx, log, m.Main, &cookies.Cookies{Platform: types.MessengerLiteAndroid}, m.Main.Config.ProxyOther, "")
 	if err != nil {
 		return nil, err
 	}
@@ -632,7 +647,7 @@ func (m *MetaNativeLogin) proceed(ctx context.Context, userInput map[string]stri
 	fakeCookies := &cookies.Cookies{
 		Platform: m.Mode,
 	}
-	newClient, err := getMessagixClient(ctx, log, m.Main, fakeCookies, m.Main.Config.ProxyOther)
+	newClient, err := getMessagixClient(ctx, log, m.Main, fakeCookies, m.Main.Config.ProxyOther, "")
 	if err != nil {
 		return nil, err
 	}

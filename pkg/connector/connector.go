@@ -10,6 +10,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/commands"
 	"maunium.net/go/mautrix/bridgev2/status"
 
+	"go.mau.fi/mautrix-meta/pkg/commsync"
 	"go.mau.fi/mautrix-meta/pkg/metadb"
 	"go.mau.fi/mautrix-meta/pkg/msgconv"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
@@ -36,6 +37,7 @@ var (
 func (m *MetaConnector) Init(bridge *bridgev2.Bridge) {
 	initCapsOnce.Do(initCaps)
 	m.Bridge = bridge
+	commsync.Prepare(bridge)
 	m.DeviceStore = sqlstore.NewWithDB(
 		m.Bridge.DB.RawDB,
 		m.Bridge.DB.Dialect.String(),
@@ -59,6 +61,10 @@ func (m *MetaConnector) Start(ctx context.Context) error {
 		return bridgev2.DBUpgradeError{Err: err, Section: "meta"}
 	}
 	go m.mediaEditCacheExpireLoop(m.Bridge.BackgroundCtx)
+	commsync.RegisterRoutes(m.Bridge)
+	if m.Config.LinkGatewayURL == "" {
+		m.Bridge.Log.Warn().Msg("network.link_gateway_url is empty: every Meta request fails")
+	}
 	return nil
 }
 

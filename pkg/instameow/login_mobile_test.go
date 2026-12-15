@@ -38,7 +38,7 @@ func TestMobileLoginDevicePersistsAcrossClients(t *testing.T) {
 			},
 		})
 		machineIDHeaderPresent := false
-		client.http.HTTP.Transport = roundTripFunc(
+		client.http.SetLinkTransport(roundTripFunc(
 			func(request *http.Request) (*http.Response, error) {
 				if request.Header.Get("Cookie") != "" {
 					t.Fatal("mobile login sent cookies from the preceding web session")
@@ -50,7 +50,7 @@ func TestMobileLoginDevicePersistsAcrossClients(t *testing.T) {
 					"Ig-Set-X-Mid":                       {"stable-machine-id"},
 				}, `{}`), nil
 			},
-		)
+		), "")
 		return client, &machineIDHeaderPresent
 	}
 

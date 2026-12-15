@@ -816,7 +816,7 @@ func (m *MetaNativeLogin) complete(ctx context.Context) (*bridgev2.LoginStep, er
 		return nil, loginerrors.MissingCookies.AppendMessage(": %v", missingCookies)
 	}
 	m.clearCAAFallback()
-	client, err := getInstaClient(ctx, log, m.Main, loginCookies, m.Main.Config.ProxyOther)
+	client, err := getInstaClient(ctx, log, m.Main, loginCookies, m.Main.Config.ProxyOther, "")
 	if err != nil {
 		return nil, err
 	}

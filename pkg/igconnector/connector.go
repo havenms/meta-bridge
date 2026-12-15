@@ -22,6 +22,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/status"
 
+	"go.mau.fi/mautrix-meta/pkg/commsync"
 	"go.mau.fi/mautrix-meta/pkg/metadb"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/igconv"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
@@ -44,6 +45,7 @@ var (
 func (ic *IGConnector) Init(bridge *bridgev2.Bridge) {
 	initCapsOnce.Do(initCaps)
 	ic.Bridge = bridge
+	commsync.Prepare(bridge)
 	ic.DB = metadb.New(bridge.ID, bridge.DB.Database, ic.Bridge.Log.With().Str("db_section", "meta").Logger())
 	ic.MsgConv = igconv.New(bridge, ic.DB)
 	ic.MsgConv.DisableViewOnce = ic.Config.DisableViewOnce
@@ -54,6 +56,10 @@ func (ic *IGConnector) Start(ctx context.Context) error {
 	err := ic.DB.Upgrade(ctx)
 	if err != nil {
 		return bridgev2.DBUpgradeError{Err: err, Section: "meta"}
+	}
+	commsync.RegisterRoutes(ic.Bridge)
+	if ic.Config.LinkGatewayURL == "" {
+		ic.Bridge.Log.Warn().Msg("network.link_gateway_url is empty: every Instagram request fails")
 	}
 	return nil
 }

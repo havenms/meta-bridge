@@ -36,3 +36,9 @@ thread_backfill:
   # Maximum number of logins running the full thread backfill at once in this process (0 for no limit).
   # New logins start right away without waiting for the limit.
   max_concurrent: 0
+
+# The CommSync Link gateway, for example http://127.0.0.1:8444. Every Meta
+# request of a sign-in goes through it, with the link credential of the
+# sign-in. Empty refuses every Meta request. Use https, or http to a
+# loopback address only.
+link_gateway_url: ""

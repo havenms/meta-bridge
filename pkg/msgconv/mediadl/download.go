@@ -33,6 +33,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
 
+	"go.mau.fi/mautrix-meta/pkg/commsync"
 	"go.mau.fi/mautrix-meta/pkg/messagix/httpclient"
 	"go.mau.fi/mautrix-meta/pkg/messagix/useragent"
 )
@@ -42,7 +43,11 @@ var BypassOnionForMedia bool
 
 func SetProxy(proxy string) {
 	parsedURL := exerrors.Must(url.Parse(proxy))
-	mediaHTTPClient.Transport.(*http.Transport).Proxy = http.ProxyURL(parsedURL)
+	transport := mediaHTTPClient.Transport
+	if cdn, ok := transport.(*commsync.CDNTransport); ok {
+		transport = cdn.Base
+	}
+	transport.(*http.Transport).Proxy = http.ProxyURL(parsedURL)
 }
 
 func SetHTTP(settings exhttp.ClientSettings) {
@@ -51,6 +56,9 @@ func SetHTTP(settings exhttp.ClientSettings) {
 		settings.InsecureTLS = true
 	}
 	mediaHTTPClient = settings.WithGlobalTimeout(5 * time.Minute).Compile()
+	// CommSync: a media download carries no session, so it leaves from the
+	// bridge, and only to a CDN host of Meta (commsync/egress.go).
+	mediaHTTPClient.Transport = &commsync.CDNTransport{Base: mediaHTTPClient.Transport}
 	mediaHTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if req.URL.Hostname() == "video.xx.fbcdn.net" {
 			return http.ErrUseLastResponse

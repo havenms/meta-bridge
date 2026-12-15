@@ -185,7 +185,7 @@ func (ic *IGClient) ensureIGID(ctx context.Context, portal *bridgev2.Portal) (*m
 	return meta, nil
 }
 
-func (ic *IGClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (*bridgev2.MatrixMessageResponse, error) {
+func (ic *IGClient) handleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (*bridgev2.MatrixMessageResponse, error) {
 	if ic.LoginMeta.Cookies == nil {
 		return nil, bridgev2.ErrNotLoggedIn
 	}

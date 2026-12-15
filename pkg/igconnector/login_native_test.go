@@ -21,28 +21,25 @@ func (*nativeLoginRoundTripper) RoundTrip(*http.Request) (*http.Response, error)
 
 func (*nativeLoginRoundTripper) SetFingerprint(string) {}
 
-func TestInstagramLoginFlowsExposeNativeFirstAndKeepWeb(t *testing.T) {
+// CommSync: the cookie flow is the only flow. The person signs in on the real
+// instagram.com page through CommSync Link.
+func TestInstagramLoginFlowsAreCookiesOnly(t *testing.T) {
 	connector := &IGConnector{}
 	flows := connector.GetLoginFlows()
-	if len(flows) != 3 {
-		t.Fatalf("expected three login flows, got %d", len(flows))
+	if len(flows) != 1 || flows[0].ID != FlowIDCookies {
+		t.Fatalf("expected the cookie flow only, got %v", flows)
 	}
-	if flows[0].ID != FlowIDAndroidNative {
-		t.Fatalf("expected native flow first, got %q", flows[0].ID)
+	for _, flowID := range []string{FlowIDAndroidNative, FlowIDWebNative} {
+		if _, err := connector.CreateLogin(context.Background(), &bridgev2.User{}, flowID); err == nil {
+			t.Fatalf("flow %q must be refused", flowID)
+		}
 	}
-	if flows[1].ID != FlowIDCookies || flows[2].ID != FlowIDWebNative {
-		t.Fatal("expected both web login flows to remain available")
-	}
-	process, err := connector.CreateLogin(
-		context.Background(),
-		&bridgev2.User{},
-		FlowIDAndroidNative,
-	)
+	process, err := connector.CreateLogin(context.Background(), &bridgev2.User{}, FlowIDCookies)
 	if err != nil {
-		t.Fatalf("failed to create native login: %v", err)
+		t.Fatalf("failed to create the cookie login: %v", err)
 	}
-	if _, ok := process.(*MetaNativeLogin); !ok {
-		t.Fatalf("expected MetaNativeLogin, got %T", process)
+	if _, ok := process.(*MetaCookieLogin); !ok {
+		t.Fatalf("expected MetaCookieLogin, got %T", process)
 	}
 }
 
@@ -123,7 +120,9 @@ func TestInstagramNativeNewLoginHasNoUsernameDefault(t *testing.T) {
 	}
 }
 
-func TestInstagramNativeLoginUsesClientHTTPTransport(t *testing.T) {
+// CommSync: a native login keeps the refusing link, so a transport from the
+// client never reaches Instagram from the bridge.
+func TestInstagramNativeLoginKeepsTheRefusingLink(t *testing.T) {
 	transport := &nativeLoginRoundTripper{}
 	login := &MetaNativeLogin{
 		User: &bridgev2.User{Log: zerolog.Nop()},
@@ -142,8 +141,8 @@ func TestInstagramNativeLoginUsesClientHTTPTransport(t *testing.T) {
 	if err = login.newClient(context.Background()); err != nil {
 		t.Fatalf("failed to create native login client: %v", err)
 	}
-	if login.client.GetHTTP().HTTP.Transport != transport {
-		t.Fatal("native login did not install the client HTTP transport")
+	if login.client.GetHTTP().HTTP.Transport == transport {
+		t.Fatal("native login installed the client HTTP transport past the link")
 	}
 	login.Cancel()
 	if login.transport != nil {

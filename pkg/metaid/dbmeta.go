@@ -86,6 +86,14 @@ type UserLoginMetadata struct {
 	BackfillCompleted     bool   `json:"backfill_completed,omitempty"`
 	E2EEBackfillCompleted bool   `json:"e2ee_backfill_completed,omitempty"`
 	ThreadBackfillCursor  string `json:"thread_backfill_cursor,omitempty"`
+
+	// LinkLogin is the CommSync Link credential of this sign-in. Every Meta
+	// request of the login goes through the link gateway with it.
+	LinkLogin string `json:"link_login,omitempty"`
+	// SyncedUntilMS is the CommSync catch-up watermark: the start time (in
+	// milliseconds since the epoch) of the last catch-up pass that read
+	// every changed chat in full.
+	SyncedUntilMS int64 `json:"synced_until_ms,omitempty"`
 }
 
 func (m *UserLoginMetadata) CopyFrom(other any) {
@@ -95,6 +103,12 @@ func (m *UserLoginMetadata) CopyFrom(other any) {
 			updated.HistoryDevice = m.HistoryDevice
 		}
 		updated.HistorySkipped = m.HistorySkipped
+	}
+	// A new sign-in of the same account starts a new session. The watermark
+	// stays, so the first catch-up reads everything since the old session
+	// last synced in full.
+	if updated.SyncedUntilMS == 0 {
+		updated.SyncedUntilMS = m.SyncedUntilMS
 	}
 	*m = updated
 }

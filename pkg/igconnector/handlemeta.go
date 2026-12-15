@@ -102,6 +102,7 @@ func (ic *IGClient) doWaitMailboxProcessed(ctx context.Context) error {
 func (ic *IGClient) handleIGEvent(ctx context.Context, rawEvt slidetypes.ClientEvent) error {
 	switch evt := rawEvt.(type) {
 	case *slidetypes.Connected:
+		ic.streamUp()
 		ic.permanentErrored.Store(false)
 		ic.rejectedResnapshot.Store(false)
 		ic.accountStateRechecks.Store(0)
@@ -131,6 +132,7 @@ func (ic *IGClient) handleIGEvent(ctx context.Context, rawEvt slidetypes.ClientE
 		}
 		return nil
 	case *slidetypes.Disconnected:
+		ic.streamDown()
 		stateEvt := status.StateTransientDisconnect
 		errCode := DGWConnectionError
 		var retErr error
