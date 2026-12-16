@@ -75,6 +75,12 @@ func TakeLinkLogin(fields map[string]string) string {
 	return linkLogin
 }
 
+// SecureHistoryInfoKey names the bridge state fact that says whether a
+// Messenger login holds the PIN (secure history). CommSync reads it from
+// whoami, and offers the PIN step in the line's settings while it is
+// false. It is set only while e2ee_backfill is on.
+const SecureHistoryInfoKey = "com.commsync.secure_history"
+
 // TakeAskHistory removes AskHistoryField from the answer of a cookie step
 // and reports whether it asked for the PIN step.
 func TakeAskHistory(fields map[string]string) bool {

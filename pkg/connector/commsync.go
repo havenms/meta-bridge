@@ -102,9 +102,19 @@ func (m *MetaClient) streamUp() {
 	m.commsync.incoming.StreamUp()
 }
 
-// fillCommSyncState adds the incoming health to a connected state.
+// fillCommSyncState adds the incoming health and, on Messenger, the
+// secure history fact to a connected state.
 func (m *MetaClient) fillCommSyncState(state status.BridgeState) status.BridgeState {
-	if state.StateEvent != status.StateConnected || m.commsync.incoming == nil {
+	if state.StateEvent != status.StateConnected {
+		return state
+	}
+	if m.Main != nil && m.Main.Config.E2EEBackfill && m.LoginMeta != nil && m.LoginMeta.Platform.IsMessenger() {
+		if state.Info == nil {
+			state.Info = map[string]any{}
+		}
+		state.Info[commsync.SecureHistoryInfoKey] = m.canBackfillEncrypted()
+	}
+	if m.commsync.incoming == nil {
 		return state
 	}
 	if info := m.commsync.incoming.Info(); info != nil {
@@ -387,4 +397,13 @@ func (m *MetaClient) CommSyncLink() http.RoundTripper {
 		return nil
 	}
 	return m.commsync.link.Transport
+}
+
+// resendCommSyncState sends the connected state again after the PIN steps,
+// so whoami reports the new secure history fact at once.
+func (m *MetaClient) resendCommSyncState() {
+	if m.UserLogin == nil || m.UserLogin.BridgeState.GetPrevUnsent().StateEvent != status.StateConnected {
+		return
+	}
+	m.UserLogin.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
 }

@@ -128,6 +128,7 @@ func (m *MessengerHistoryLogin) skipHistory(ctx context.Context, client *MetaCli
 	if err != nil {
 		client.UserLogin.Log.Warn().Err(err).Msg("Failed to save skipped Messenger history")
 	}
+	client.resendCommSyncState() // CommSync: the secure history fact
 	return m.historyComplete, nil
 }
 
@@ -221,6 +222,7 @@ func (m *MessengerHistoryLogin) finishHistory(ctx context.Context) (*bridgev2.Lo
 			m.historyRestored = false
 		}
 	}
+	client.resendCommSyncState() // CommSync: the secure history fact
 	return m.historyComplete, nil
 }
 

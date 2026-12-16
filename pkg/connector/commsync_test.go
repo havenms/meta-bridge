@@ -28,8 +28,12 @@ import (
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/status"
 
 	"go.mau.fi/mautrix-meta/pkg/commsync"
+	"go.mau.fi/mautrix-meta/pkg/messagix/securehistory"
+	"go.mau.fi/mautrix-meta/pkg/messagix/types"
+	"go.mau.fi/mautrix-meta/pkg/metaid"
 )
 
 // archive is a fake Messenger secure history of one encrypted chat. It
@@ -179,5 +183,36 @@ func TestEncryptedLongOffline(t *testing.T) {
 	}
 	if !src.Watermark().After(watermark) {
 		t.Error("the watermark did not move")
+	}
+}
+
+func TestSecureHistoryFact(t *testing.T) {
+	connected := status.BridgeState{StateEvent: status.StateConnected}
+	client := func(backfill bool, platform types.Platform, device *securehistory.Device) *MetaClient {
+		main := &MetaConnector{}
+		main.Config.E2EEBackfill = backfill
+		return &MetaClient{Main: main, LoginMeta: &metaid.UserLoginMetadata{Platform: platform, HistoryDevice: device}}
+	}
+	fact := func(state status.BridgeState) (any, bool) {
+		v, ok := state.Info[commsync.SecureHistoryInfoKey]
+		return v, ok
+	}
+
+	if v, ok := fact(client(true, types.Messenger, nil).fillCommSyncState(connected)); !ok || v != false {
+		t.Fatalf("a Messenger login without the PIN reports %v (%v), want false", v, ok)
+	}
+	withPIN := client(true, types.Messenger, &securehistory.Device{ID: "device-1"})
+	if v, ok := fact(withPIN.fillCommSyncState(connected)); !ok || v != true {
+		t.Fatalf("a Messenger login with the PIN reports %v (%v), want true", v, ok)
+	}
+	if _, ok := fact(client(false, types.Messenger, nil).fillCommSyncState(connected)); ok {
+		t.Fatal("the fact is set while e2ee_backfill is off")
+	}
+	if _, ok := fact(client(true, types.Instagram, nil).fillCommSyncState(connected)); ok {
+		t.Fatal("an Instagram login reports the Messenger fact")
+	}
+	bad := status.BridgeState{StateEvent: status.StateBadCredentials}
+	if _, ok := fact(withPIN.fillCommSyncState(bad)); ok {
+		t.Fatal("a state that is not connected reports the fact")
 	}
 }
