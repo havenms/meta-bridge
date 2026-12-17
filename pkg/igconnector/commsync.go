@@ -244,6 +244,17 @@ func (s igCatchUp) MessagesBefore(ctx context.Context, chat commsync.Chat, curso
 	if err != nil {
 		return commsync.Page{}, catchUpError(err)
 	}
+	return igPageOf(resp), nil
+}
+
+// igPageOf is the catch-up page of one PaginateMessages answer. A chat that
+// ChangedChats listed can be gone when it is paged (a deleted chat, or a
+// declined request): the answer then has no thread or no messages, and the
+// page is empty, so the chat has nothing to catch up.
+func igPageOf(resp *slidetypes.PaginateMessagesResponse) commsync.Page {
+	if resp == nil || resp.ThreadInfo.AsIGDirectThread == nil || resp.ThreadInfo.AsIGDirectThread.Messages == nil {
+		return commsync.Page{}
+	}
 	msgs := resp.ThreadInfo.AsIGDirectThread.Messages
 	page := commsync.Page{HasMore: msgs.PageInfo.HasNextPage, Next: msgs.PageInfo.EndCursor}
 	for _, edge := range msgs.Edges {
@@ -256,7 +267,7 @@ func (s igCatchUp) MessagesBefore(ctx context.Context, chat commsync.Chat, curso
 			Data:      edge,
 		})
 	}
-	return page, nil
+	return page
 }
 
 func (s igCatchUp) Has(ctx context.Context, chat commsync.Chat, id networkid.MessageID) (bool, error) {
